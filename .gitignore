@@ -1,0 +1,28 @@
+# Market data & caches (~10 GB)
+data/
+*.db
+*.db-journal
+*.db-wal
+
+# Environment variables & API secrets
+.env
+.env.*
+*.env
+
+# Python environments & test/build artifacts
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Logs & OS clutter
+*.log
+outputs/download_execution.log
+.DS_Store
+Thumbs.db
