@@ -1,28 +1,34 @@
 # Nifty 500 Point-in-Time (PIT) Market Data Collector (Phase 1)
 
-A standalone Python pipeline for building a survivorship-bias-free **Nifty 500 Point-in-Time (PIT)** constituent universe (`2015-01-01` to present) and collecting validated **daily (`day`)** and **5-minute (`5minute`)** OHLCV market data via the **Zerodha Kite Connect** Historical Data API.
+A standalone Python pipeline for building a survivorship-bias-free **Nifty 500 Point-in-Time (PIT)** constituent universe (`2015-01-01` to present), enriching every company with **ISIN-keyed sectoral classifications**, and collecting validated **daily (`day`)** and **5-minute (`5minute`)** OHLCV market data via the **Zerodha Kite Connect** Historical Data API.
 
-This repository covers **Phase 1 (Data Collection & Validation)** only and is intentionally decoupled from any backtesting engine or strategy logic.
+This repository covers **Phase 1 (Data Collection, Sector Enrichment & Validation)** only and is intentionally decoupled from any backtesting engine or strategy logic. Only source code, notebooks, tests, and documentation are tracked in git—all raw market data, generated CSV reports, caches, and `.env` credentials are gitignored.
 
 ---
 
 ## Features
 
 - **Survivorship-Bias-Free PIT Universe (`pit_builder.py`)**
-  - Combines NSE Indices press releases (`niftyindices.com/media`), Wayback Machine historical `ind_nifty500list.csv` / `ind_cnx500list.csv` snapshots (`2010`–`2026`), archived `EQUITY_L.csv` ISIN mappings, and the current `ind_nifty500list.csv`.
+  - Combines NSE Indices press releases (`niftyindices.com/media`), Wayback Machine historical `ind_nifty500list.csv` / `ind_cnx500list.csv` snapshots (`2010`–`2026`), archived `EQUITY_L.csv` ISIN mappings, and the current `ind_nifty500list.csv` (auto-fetched if missing).
   - Tracks companies by **ISIN** across face-value splits and ISIN migrations (`isin_migration_to_*` / `isin_migration_from_*`) rather than fragile symbol strings.
   - Records date confidence labels (`press_release_exact`, `interpolated_snapshot_adjacent`, `interpolated_long_gap`, `left_censored`, `still_active`).
+- **ISIN-Keyed Sectoral Enrichment (`sector_enrichment.py`)**
+  - Enriches every PIT constituent (`pit_company_list.csv`, `membership_intervals.csv`, and `pit_company_sectors.csv`) onto NSE's standardized modern sector taxonomy (`22` sectors, `0` nulls) using a three-tier ISIN hierarchy:
+    1. Official `2024–2026` NSE constituent CSVs (`ind_nifty500list.csv` and Wayback snapshots)
+    2. Live `niftyindices.com` Nifty Total Market (750) & Microcap 250 CSVs
+    3. Yahoo Finance exact-ISIN lookups (restricted to `.NS`/`.BO`) + deterministic NSE legacy industry crosswalk (`2010–2023` snapshots)
+  - Tracks provenance (`sector_source`) and confidence (`HIGH` / `MEDIUM`) per ISIN.
 - **Strict Kite Instrument Mapping (`instruments.py`)**
   - Matches PIT symbols against Kite Connect's NSE instrument master (`segment == "NSE"`, `instrument_type` in `EQ`, `REIT`, `INVIT`), handling NSE series suffixes (`-BE`, `-BZ`, `-RR`, etc.) without silently substituting unrelated companies.
   - Flags delisted or unavailable historical stocks separately (`DELISTED_OR_UNAVAILABLE_ON_KITE`).
 - **Reliable, Resumable Historical Downloader (`downloader.py`, `db.py`)**
-  - Throttled to **<= 3 requests/second** (`RateLimiter`) with exponential backoff on transient timeouts/rate limits.
+  - Throttled to **<= 3 requests/second** (`RateLimiter`) with exponential backoff on transient timeouts/rate limits and fail-fast DNS handling.
   - Splits requests within Kite Connect limits: **`<= 1,900` days** per `day` request and **`<= 95` days** per `5minute` request.
   - Checkpoints every chunk in SQLite (`data/download_state.db`) for safe resumption and incremental updates.
   - Preserves IST (`+05:30`, `Asia/Kolkata`) timestamps and detects overlapping-timestamp OHLCV conflicts without silently overwriting existing candles (`outputs/download_conflicts.csv`).
 - **Calendar-Aware Validation & Completeness Reporting (`validator.py`, `reporter.py`)**
   - Infers regular NSE trading days from downloaded daily candles (`>= 10%` universe participation) so weekends, exchange holidays, and rare low-participation sessions are not misclassified as missing data.
-  - Checks duplicate timestamps, invalid OHLC relationships, non-positive prices, unexpected zero-volume daily bars, and partial intraday sessions without fabricating or interpolating missing candles.
+  - Single-pass vectorized validation checking duplicate timestamps, invalid OHLC relationships, non-positive prices, unexpected zero-volume daily bars, and partial intraday sessions without fabricating or interpolating missing candles.
 
 ---
 
@@ -30,35 +36,30 @@ This repository covers **Phase 1 (Data Collection & Validation)** only and is in
 
 ```text
 Backtest Engine/
-├── .gitignore
+├── .gitignore                        # Excludes data/, outputs/, *.csv, *.db, *.env, .venv/
 ├── README.md
 ├── pyproject.toml
-├── key.env                          # Local API credentials (gitignored)
-├── ind_nifty500list.csv             # Current official Nifty 500 constituent list
-├── build_nifty500_pit_dataset.ipynb # Reference notebook for PIT reconstruction
-├── run_pit_builder.py               # CLI: build PIT membership & company manifest
-├── run_kite_downloader.py           # CLI: instruments, download, and validate stages
+├── build_nifty500_pit_dataset.ipynb  # Reference notebook for PIT reconstruction
+├── run_pit_builder.py                # CLI: build PIT membership & company manifest
+├── run_sector_enrichment.py          # CLI: add ISIN-keyed NSE sectoral data to PIT files
+├── run_kite_downloader.py            # CLI: instruments, download, and validate stages
 ├── nifty500_collector/
 │   ├── __init__.py
-│   ├── config.py                    # key.env / .env loader & Kite session generator
-│   ├── pit_builder.py               # Press release + Wayback PIT universe builder
-│   ├── instruments.py               # Kite NSE master loader & symbol matcher
-│   ├── db.py                        # SQLite chunk state & API error tracking
-│   ├── downloader.py                # Chunked, rate-limited Kite downloader
-│   ├── validator.py                 # Calendar-aware completeness & OHLCV checks
-│   └── reporter.py                  # Collection summary JSON/Markdown generator
+│   ├── config.py                     # key.env / .env loader & Kite session generator
+│   ├── pit_builder.py                # Press release + Wayback PIT universe builder
+│   ├── sector_enrichment.py          # ISIN-keyed NSE / Nifty Total Market / Yahoo sector enricher
+│   ├── instruments.py                # Kite NSE master loader & symbol matcher
+│   ├── db.py                         # SQLite chunk state & API error tracking
+│   ├── downloader.py                 # Chunked, rate-limited Kite downloader
+│   ├── validator.py                  # Vectorized calendar-aware completeness & OHLCV checks
+│   └── reporter.py                   # Collection summary JSON/Markdown generator
 ├── tests/
-│   └── test_pit_and_downloader.py   # Unit tests (mocked Kite client)
-├── outputs/                         # Generated PIT lists, mappings, and QA reports
-│   ├── pit_company_list.csv
-│   ├── membership_intervals.csv
-│   ├── pit_events_raw.csv
-│   ├── instrument_mapping.csv
-│   ├── missing_data_report.csv
-│   ├── data_validation_report.csv
-│   ├── collection_summary.json
-│   └── collection_summary.md
-└── data/                            # Downloaded OHLCV & caches (gitignored, ~10 GB)
+│   ├── test_pit_and_downloader.py    # Unit tests (mocked Kite client)
+│   └── test_sector_enrichment.py     # Unit tests for ISIN sector enrichment
+├── key.env                           # Local API credentials (gitignored)
+├── ind_nifty500list.csv              # Current official Nifty 500 CSV (gitignored; auto-fetched if absent)
+├── outputs/                          # Generated PIT lists, sectors, mappings, QA reports (gitignored)
+└── data/                             # Downloaded OHLCV & caches (gitignored, ~10 GB)
     ├── daily/SYMBOL.csv
     ├── 5minute/SYMBOL.csv
     ├── pit_cache/
@@ -110,7 +111,17 @@ Exchange a fresh Kite login `request_token` for a daily `KITE_ACCESS_TOKEN` (sav
 
 Outputs `outputs/membership_intervals.csv`, `outputs/pit_company_list.csv`, and `outputs/pit_events_raw.csv`.
 
-### 2. Map & Validate Instruments Against Kite NSE Master
+### 2. Enrich PIT Datasets with ISIN-Keyed Sectoral Data
+
+```bash
+.venv/bin/python run_sector_enrichment.py
+# Or rebuild offline from cached NSE CSVs & Yahoo ISIN responses:
+.venv/bin/python run_sector_enrichment.py --use-cache-only
+```
+
+Generates `outputs/pit_company_sectors.csv` and adds `sector`, `sector_source`, and `sector_confidence` columns directly to `outputs/pit_company_list.csv` and `outputs/membership_intervals.csv`.
+
+### 3. Map & Validate Instruments Against Kite NSE Master
 
 ```bash
 .venv/bin/python run_kite_downloader.py --stage instruments
@@ -118,10 +129,10 @@ Outputs `outputs/membership_intervals.csv`, `outputs/pit_company_list.csv`, and 
 
 Review `outputs/instrument_mapping.csv` (`MATCHED`, `DELISTED_OR_UNAVAILABLE_ON_KITE`, or ambiguous flags) before running bulk downloads.
 
-### 3. Download Historical Candles (`day` and `5minute`)
+### 4. Download Historical Candles (`day` and `5minute`)
 
 ```bash
-# Download daily candles (recommended first to establish the trading calendar)
+# Download daily candles first to establish the trading calendar
 .venv/bin/python run_kite_downloader.py --stage download --intervals day --start-date 2015-01-01
 
 # Download 5-minute candles (resumable via data/download_state.db)
@@ -132,7 +143,7 @@ Each output CSV (`data/daily/SYMBOL.csv` and `data/5minute/SYMBOL.csv`) contains
 
 `timestamp,open,high,low,close,volume,symbol,interval`
 
-### 4. Validate Completeness & Data Integrity
+### 5. Validate Completeness & Data Integrity
 
 ```bash
 .venv/bin/python run_kite_downloader.py --stage validate --start-date 2015-01-01
@@ -142,7 +153,9 @@ Generates `outputs/missing_data_report.csv`, `outputs/data_validation_report.csv
 
 ---
 
-## Verified Phase 1 Collection Results (`2015-01-01` to `2026-12-18`)
+## Verified Phase 1 Collection & Enrichment Results (`2015-01-01` to `2026-12-18`)
+
+### Market Data Coverage
 
 | Metric | Daily (`day`) | Intraday (`5minute`) |
 | :--- | :--- | :--- |
@@ -155,6 +168,11 @@ Generates `outputs/missing_data_report.csv`, `outputs/data_validation_report.csv
 | Latest available candle | `2026-12-18` | `2026-12-18` |
 | Total candles collected | `1,962,469` | `145,087,498` |
 | API errors / chunk conflicts | `0` / `0` | `0` / `0` |
+
+### Sector Enrichment Coverage
+
+- **Total coverage**: `923 / 923` PIT companies (`0` nulls) and `1,289 / 1,289` membership intervals (`0` nulls) across `22` standardized NSE sectors.
+- **Confidence breakdown**: `830 HIGH` (`692` direct NSE / Nifty Total Market ISIN matches + `138` Yahoo exact-ISIN `.NS`/`.BO` crosswalks), `93 MEDIUM` (legacy `2010–2023` NSE industry crosswalk), `0 LOW`.
 
 ### Known Data Characteristics (Preserved Raw & Logged)
 

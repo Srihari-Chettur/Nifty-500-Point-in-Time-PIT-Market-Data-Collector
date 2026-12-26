@@ -1,5 +1,8 @@
-# Market data & caches (~10 GB)
+# Market data, caches, and generated outputs (~10 GB)
 data/
+outputs/
+*.csv
+*.parquet
 *.db
 *.db-journal
 *.db-wal
@@ -23,6 +26,5 @@ build/
 
 # Logs & OS clutter
 *.log
-outputs/download_execution.log
 .DS_Store
 Thumbs.db

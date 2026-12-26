@@ -400,7 +400,20 @@ def build_pit_dataset(
         if snap_data:
             snapshots.append((datetime.strptime(date_str, "%Y-%m-%d"), snap_data))
 
-    # Anchor latest snapshot on the workspace's ind_nifty500list.csv
+    # Anchor latest snapshot on ind_nifty500list.csv (download if missing on fresh clone)
+    if not current_csv.exists() and not use_cache_only:
+        try:
+            resp = requests.get(
+                "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv",
+                headers=HEADERS,
+                timeout=20,
+            )
+            if resp.status_code == 200 and "ISIN Code" in resp.text:
+                current_csv.write_text(resp.text, encoding="utf-8")
+                logger.info("Downloaded current Nifty 500 constituent list to %s", current_csv)
+        except Exception as exc:
+            logger.warning("Could not fetch live ind_nifty500list.csv: %s", exc)
+
     if current_csv.exists():
         cur_data = load_constituent_csv(current_csv)
         cur_dt = datetime.fromtimestamp(current_csv.stat().st_mtime).replace(
